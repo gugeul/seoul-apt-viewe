@@ -98,11 +98,15 @@ current_year = datetime.now().year
 years = [str(y) for y in range(current_year, 2019, -1)] # 2020 ~ Current
 selected_year = st.sidebar.selectbox("계약년도", years)
 
-months = [f"{m}월" for m in range(1, 13)]
-selected_month_str = st.sidebar.selectbox("계약월", months)
-selected_month = int(selected_month_str.replace("월", ""))
+months = ["전체"] + [f"{m}월" for m in range(1, 13)]
+# Default to current month or just 1st month if no current context
+default_month = f"{datetime.now().month}월"
+selected_months_str = st.sidebar.multiselect("계약월 (여러 개 선택 가능)", months, default=[default_month])
 
-deal_ymd = f"{selected_year}{selected_month:02d}"
+# Validate selection
+if not selected_months_str:
+    st.warning("최소 한 개 이상의 월을 선택해주세요.")
+    st.stop()
 
 # --- API Fetching Function with Caching ---
 @st.cache_data(ttl=3600) # Cache for 1 hour
@@ -150,15 +154,34 @@ def parse_data(xml_data):
         st.error("데이터 파싱 중 오류가 발생했습니다.")
         return pd.DataFrame()
 
-# --- Main Logic ---
+# --- Main Logic (Fetch Loop) ---
 
-# Fetch Data Button (Optional, or auto-fetch)
-# User requested: "Sidebar changes -> immediately update"
-# So no button needed, just run logic below.
+# Determine which months to fetch
+if "전체" in selected_months_str:
+    # If 'All' is selected, fetch all months 1-12
+    months_to_fetch = [f"{m}월" for m in range(1, 13)]
+else:
+    months_to_fetch = selected_months_str
 
-with st.spinner(f"{selected_gu_name} {selected_year}년 {selected_month}월 데이터를 가져오는 중..."):
-    xml_content = fetch_apt_trade_data(lawd_cd, deal_ymd)
-    df = parse_data(xml_content)
+# Container for all fetched dataframes
+all_dfs = []
+
+with st.spinner(f"{selected_gu_name} {selected_year}년 데이터({', '.join(selected_months_str)})를 가져오는 중..."):
+    for m_str in months_to_fetch:
+        m_int = int(m_str.replace("월", ""))
+        deal_ymd = f"{selected_year}{m_int:02d}"
+        
+        xml_content = fetch_apt_trade_data(lawd_cd, deal_ymd)
+        df_temp = parse_data(xml_content)
+        
+        if not df_temp.empty:
+            all_dfs.append(df_temp)
+
+# Combine results
+if not all_dfs:
+    df = pd.DataFrame() # Empty
+else:
+    df = pd.concat(all_dfs, ignore_index=True)
 
 if df.empty:
     st.warning("해당 조건의 거래 데이터가 없거나 API 호출에 실패했습니다.")
@@ -224,7 +247,7 @@ else:
     st.download_button(
         label="📥 조회 결과 다운로드",
         data=csv,
-        file_name=f'{selected_gu_name}_{deal_ymd}_apt_trade.csv',
+        file_name=f'{selected_gu_name}_{selected_year}_apt_trade.csv',
         mime='text/csv'
     )
 
